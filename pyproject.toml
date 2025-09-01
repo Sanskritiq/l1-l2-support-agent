@@ -9,6 +9,9 @@ requires-python = ">=3.9"
 dependencies = [
     "google-adk>=1.3.0",
     "langchain-community>=0.3.25",
+    "llama-index[all]>=0.13.3",
+    "llama-index-core>=0.13.3",
+    "llama-index-readers-file>=0.5.2",
     "pg8000>=1.31.4",
     "python-dotenv>=1.1.0",
     "rich>=14.1.0",

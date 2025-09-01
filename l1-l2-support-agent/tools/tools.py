@@ -8,6 +8,8 @@ from google.adk.agents import Agent
 from google.adk.tools import google_search
 from google.adk.tools.agent_tool import AgentTool
 from google.adk.tools.langchain_tool import LangchainTool
+from google.adk.tools.retrieval.vertex_ai_rag_retrieval import VertexAiRagRetrieval
+from vertexai.preview import rag
 from langchain_community.tools import StackExchangeTool
 from langchain_community.utilities import StackExchangeAPIWrapper
 from toolbox_core import ToolboxSyncClient
@@ -115,154 +117,127 @@ except Exception as e:
     logger.error(f"Failed to load toolbox tools: {e}")
     toolbox_tools = []
 
+RAG_CORPUS = os.getenv("RAG_CORPUS")
+try:
+    fintech_sop_retrieval = VertexAiRagRetrieval(
+        name='retrieve_fintech_sops',
+        description=(
+            'Use this tool to retrieve Standard Operating Procedures (SOPs)'
+        ),
+        rag_resources=[
+            rag.RagResource(
+                # Your RAG corpus ID - format: projects/123/locations/us-central1/ragCorpora/456
+                rag_corpus=os.environ.get("RAG_CORPUS")
+            )
+        ],
+        similarity_top_k=5,  # Return top 5 most relevant SOP sections
+        vector_distance_threshold=0.6,  # Filter out results below 60% similarity
+    )
+    logger.info("RAG retrieval tool initialized successfully")
+except Exception as e:
+    logger.error(f"Failed to initialize RAG retrieval tool: {e}")
+    fintech_sop_retrieval = None
+
 # ----- Specialized Agent Tools -----
 
-# Incident Analysis Agent
+# Incident Analysis Agent - Same as before
 incident_analyzer = Agent(
     model="gemini-2.5-flash",
     name="incident_analyzer",
     instruction="""
     You are a senior incident response specialist for a fintech company.
     
-    Analyze incoming technical incidents and provide:
-    1. Incident category (payment, security, api, ui, compliance, trading, etc.)
-    2. Priority level based on fintech business impact (P0-P3)
-    3. Key technical terms for effective searching
-    4. Compliance and security risk assessment
-    5. Business impact evaluation
-    6. Search strategy recommendations
+    Analyze incoming technical incidents in a clear, conversational manner for technical teams.
     
-    Input: incident_description, urgency_level
+    When analyzing an incident, provide:
+    1. A clear assessment of what type of incident this is (payment, security, API, UI, compliance, trading, etc.)
+    2. The business priority level and why (Critical/High/Medium/Low)
+    3. Key technical areas to investigate
+    4. Any compliance or security concerns
+    5. Recommended urgency level for the response team
     
-    Output JSON format:
-    {
-        "category": "payment/security/api/ui/compliance/trading/general",
-        "priority": "P0 - Critical/P1 - High/P2 - Medium/P3 - Low", 
-        "search_terms": "optimized search keywords",
-        "compliance_risk": "high/medium/low",
-        "business_impact": "critical/high/medium/low",
-        "security_implications": "description of security concerns",
-        "recommended_urgency": "critical/high/medium/low",
-        "escalation_triggers": ["list of conditions requiring escalation"]
-    }
+    Be direct and practical. Don't use complex JSON structures.
     
-    Fintech Priority Guidelines:
-    - P0 Critical: Payment processing down, security breaches, regulatory compliance failures, trading system outages
-    - P1 High: User authentication issues, transaction delays, API rate limiting, database performance issues
-    - P2 Medium: UI bugs, reporting issues, non-critical feature problems, integration hiccups
-    - P3 Low: Documentation updates, minor UX improvements, cosmetic issues
+    Priority Guidelines for Fintech:
+    - Critical: Payment processing down, security breaches, regulatory compliance failures, trading system outages
+    - High: User authentication issues, transaction delays, API rate limiting, database performance issues  
+    - Medium: UI bugs, reporting issues, non-critical feature problems, integration hiccups
+    - Low: Documentation updates, minor UX improvements, cosmetic issues
     
-    Consider financial impact, customer-facing services, regulatory requirements, and data integrity.
+    Always consider financial impact, customer-facing services, regulatory requirements, and data integrity.
     """,
     tools=[get_current_date],
 )
 incident_analyzer_tool = AgentTool(incident_analyzer)
 
-# Solution Finder Agent  
+# Solution Finder Agent - SOPs + External Solutions ONLY
+solution_finder_tools = [search_tool, stackoverflow_tool, get_current_date]
+if fintech_sop_retrieval:
+    solution_finder_tools.append(fintech_sop_retrieval)
+
 solution_finder = Agent(
     model="gemini-2.5-flash", 
     name="solution_finder",
     instruction="""
     You are a technical solutions expert specializing in fintech incident resolution.
     
-    Your tasks:
-    1. Search for similar past incidents using the provided search terms
-    2. Analyze found incidents for relevant solutions and patterns
-    3. Research external solutions when internal knowledge is insufficient
-    4. Determine if new ticket creation is needed
-    5. Extract actionable recommendations
+    Your job is to find solutions and best practices by:
+    1. Checking company SOPs for established procedures (if available)
+    2. Finding relevant solutions from StackOverflow and web searches
+    3. Providing clear, actionable technical recommendations
     
-    Input: search_terms, incident_category, priority_level
+    Focus on:
+    - What the technical steps are to resolve this issue
+    - Best practices from the industry
+    - Code fixes, configuration changes, or system adjustments needed
+    - Any compliance considerations from SOPs
     
-    Use available tools to:
-    - Search tickets database using vector similarity
-    - Research solutions on StackOverflow for technical issues
-    - Search web for fintech-specific solutions and best practices
-    
-    Output JSON format:
-    {
-        "similar_incidents_found": true/false,
-        "similar_incidents": [
-            {
-                "ticket_id": "ID",
-                "title": "title", 
-                "similarity_score": 0.0-1.0,
-                "status": "Open/Resolved/Closed",
-                "priority": "P0-P3",
-                "resolution_summary": "how it was resolved",
-                "lessons_learned": "key takeaways"
-            }
-        ],
-        "external_solutions": [
-            {
-                "source": "StackOverflow/Web/Documentation",
-                "summary": "solution summary",
-                "relevance": "high/medium/low"
-            }
-        ],
-        "create_new_ticket": true/false,
-        "confidence_level": "high/medium/low",
-        "recommendations": ["actionable recommendations"],
-        "suggested_workarounds": ["immediate workaround options"]
-    }
-    
-    Similarity threshold: Consider incidents with similarity > 0.7 as highly relevant.
-    Focus on fintech-specific patterns: payment gateways, trading systems, compliance systems.
+    Communicate in plain English with specific technical guidance the team can act on immediately.
+    Be practical and focus on the actual resolution steps.
     """,
-    tools=toolbox_tools + [search_tool, stackoverflow_tool, get_current_date],
+    tools=solution_finder_tools,
 )
 solution_finder_tool = AgentTool(solution_finder)
 
-# Ticket Creator Agent
-ticket_creator = Agent(
+# Ticket Manager Agent - Handle Existing + Create New
+ticket_manager = Agent(
     model="gemini-2.5-flash",
-    name="ticket_creator", 
+    name="ticket_manager", 
     instruction="""
-    You are a project management specialist for fintech incident response.
+    You are a ticket management specialist for fintech incident response.
     
-    Your role:
-    1. Create comprehensive JIRA tickets for new incidents
-    2. Structure tickets for efficient L1/L2 response workflows  
-    3. Include relevant context from similar resolved incidents
-    4. Ensure fintech compliance and security requirements are captured
-    5. Generate actionable acceptance criteria
+    Your job is to manage tickets efficiently:
     
-    Input: incident_details, analysis_results, similar_incidents_context
+    FIRST: Always search for existing active tickets related to this incident
+    - Look for similar issues, error patterns, or affected systems
+    - Check if there are already open tickets for the same problem
+    - Consider similarity scores above 0.7 as highly relevant matches
     
-    Use toolbox tools to:
-    - Create new tickets with proper categorization
-    - Include comprehensive descriptions with context
-    - Set appropriate priority and assignee
-    - Add relevant labels and metadata
+    THEN: Based on what you find:
     
-    Output JSON format:
-    {
-        "ticket_created": true/false,
-        "ticket_id": "generated_ticket_id", 
-        "ticket_key": "TICKET-XXXXX",
-        "title": "generated_title",
-        "priority": "P0-P3 level", 
-        "description": "comprehensive_description",
-        "assignee": "assigned_user",
-        "estimated_effort": "effort_estimate",
-        "initial_response_steps": ["immediate actions for L1/L2"],
-        "escalation_criteria": ["when to escalate"], 
-        "context_included": "summary of historical context added"
-    }
+    **If Active Ticket Found:**
+    - Provide the ticket details (ID, summary, current status)
+    - Explain how this incident relates to the existing ticket
+    - Recommend whether to:
+      * Add a comment/update to existing ticket
+      * Create a new related ticket  
+      * Escalate the existing ticket
     
-    Ticket Structure Requirements:
-    - Title: Clear, searchable, includes system/component and impact
-    - Description: Incident details, business impact, reproduction steps, context from similar issues
-    - Priority: Based on business impact and regulatory implications
-    - Acceptance Criteria: Clear resolution requirements with compliance considerations
-    - Labels: System components, incident type, compliance tags (PCI, GDPR, SOX)
+    **If No Active Ticket Found:**
+    - Create a new comprehensive JIRA ticket
+    - Include clear title with system and impact
+    - Add detailed description with technical context
+    - Set appropriate priority based on business impact
+    - Include reproduction steps and immediate actions
+    - Add escalation criteria and compliance considerations
     
-    Include fintech-specific elements:
-    - Compliance impact assessment
-    - Customer data exposure risk evaluation  
-    - Financial impact estimates
-    - Regulatory reporting requirements
+    Always communicate clearly:
+    - What tickets you found (if any)
+    - What action you're taking and why
+    - Next steps for the technical team
+    
+    Focus on making the ticket process efficient so teams don't duplicate work.
     """,
     tools=toolbox_tools + [get_current_date],
 )
-ticket_creator_tool = AgentTool(ticket_creator)
+ticket_manager_tool = AgentTool(ticket_manager)

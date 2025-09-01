@@ -9,7 +9,7 @@ from .tools.tools import (
     get_current_date, 
     incident_analyzer_tool, 
     solution_finder_tool, 
-    ticket_creator_tool
+    ticket_manager_tool
 )
 
 root_agent = Agent(
@@ -19,7 +19,7 @@ root_agent = Agent(
     tools=[
         incident_analyzer_tool,
         solution_finder_tool,
-        ticket_creator_tool,
+        ticket_manager_tool,
         get_current_date
     ],
 )
